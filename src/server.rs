@@ -1703,14 +1703,28 @@ impl proto::Peer for Peer {
         // A request translated from HTTP/1 must not include the :authority
         // header
         if let Some(authority) = pseudo.authority {
-            let maybe_authority = uri::Authority::from_maybe_shared(authority.clone().into_inner());
-            parts.authority = Some(maybe_authority.or_else(|why| {
-                malformed!(
-                    "malformed headers: malformed authority ({:?}): {}",
-                    authority,
-                    why,
-                )
-            })?);
+            match uri::Authority::from_maybe_shared(authority.clone().into_inner()) {
+                Ok(value) => parts.authority = Some(value),
+                Err(why) => {
+                    // gRPC clients that connect over a Unix-domain socket may
+                    // send the filesystem path (sometimes percent-encoded) as
+                    // :authority. It is not a URI authority and is irrelevant
+                    // for a local socket, so discard only that shape.
+                    let raw = authority.as_str();
+                    let looks_like_uds = raw.is_empty()
+                        || raw.starts_with('/')
+                        || raw.contains("%2F")
+                        || raw.contains("%2f")
+                        || raw.ends_with(".sock");
+                    if !looks_like_uds {
+                        malformed!(
+                            "malformed headers: malformed authority ({:?}): {}",
+                            authority,
+                            why,
+                        );
+                    }
+                }
+            }
         }
 
         // A :scheme is required, except CONNECT.
