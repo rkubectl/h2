@@ -618,6 +618,49 @@ async fn recv_invalid_authority() {
 }
 
 #[tokio::test]
+async fn recv_uds_authority() {
+    h2_support::trace_init!();
+    const PATH: &str = "/pluginregistration.Registration/GetInfo";
+
+    for authority in [
+        "",
+        "/var/lib/kubelet/plugins/example/plugin.sock",
+        "%2Fvar%2Flib%2Fkubelet%2Fplugins%2Fexample%2Fplugin.sock",
+        "%2fvar%2flib%2fkubelet%2fplugins%2fexample%2fplugin.sock",
+        "relative/path/plugin.sock",
+    ] {
+        let (io, mut client) = mock::new();
+        let mut headers: frame::Headers = frames::headers(1)
+            .request("POST", PATH)
+            .scheme("http")
+            .eos()
+            .into();
+        headers.pseudo_mut().authority = Some(util::byte_str(authority));
+
+        let client = async move {
+            let settings = client.assert_server_handshake().await;
+            assert_default_settings!(settings);
+            client.send_frame(headers).await;
+            client
+                .recv_frame(frames::headers(1).response(200).eos())
+                .await;
+        };
+
+        let srv = async move {
+            let mut srv = server::handshake(io).await.expect("handshake");
+            let (req, mut stream) = srv.next().await.unwrap().unwrap();
+            assert_eq!(req.method(), "POST");
+            assert_eq!(req.uri().path(), PATH);
+            assert!(req.uri().authority().is_none(), "{:?}", authority);
+            stream.send_response(Response::new(()), true).unwrap();
+            assert!(srv.next().await.is_none());
+        };
+
+        join(client, srv).await;
+    }
+}
+
+#[tokio::test]
 async fn recv_connection_header() {
     h2_support::trace_init!();
     let (io, mut client) = mock::new();
